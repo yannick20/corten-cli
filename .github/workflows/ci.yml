@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+
+  release:
+    name: Release binaries
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          cd target/${{ matrix.target }}/release
+          tar -czf ../../../corten-${{ matrix.target }}.tar.gz corten
+          cd ../../..
+          shasum -a 256 corten-${{ matrix.target }}.tar.gz > corten-${{ matrix.target }}.sha256
+      - name: Release (running version bump via tag date)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-${{ github.sha }}
+          name: corten-cli ${{ github.sha }}
+          files: |
+            corten-*.tar.gz
+            corten-*.sha256
+          body: |
+            Automated build of corten-cli (`${{ github.sha }}`).
+
+            | Target | Asset |
+            |---|---|
+            | Linux x86_64 (musl, static) | `corten-x86_64-unknown-linux-musl.tar.gz` |
+            | macOS Apple Silicon | `corten-aarch64-apple-darwin.tar.gz` |
+            | macOS Intel | `corten-x86_64-apple-darwin.tar.gz` |
+
+            Install: `curl -fsSL https://raw.githubusercontent.com/yannick20/corten-cli/main/install.sh | sh`
